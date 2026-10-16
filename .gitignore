@@ -1,0 +1,14 @@
+# Local build artifacts
+/mom
+/mom.exe
+*.db
+*.db-shm
+*.db-wal
+*.sqlite
+*.sqlite3
+
+# Local agent state
+.claude/
+
+# Personal planning notes: keep locally, never publish
+MOM_IMPLEMENTATION_PLAN_v2.md
