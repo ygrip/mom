@@ -55,7 +55,7 @@ graph LR
     style DB fill:#2d5,stroke:#333,color:#000
 ```
 
-Hooks and the MCP server always talk to the daemon over its Unix socket. The session-start hook starts the daemon if it is not already running (`daemon.autostart`, on by default) and says so in one line if it cannot. If the daemon is down anyway, a hook never blocks the agent — it writes a small record to the recovery journal on disk and moves on, and that record is imported once the daemon comes back. Most CLI commands (`status`, `search`, `remember`, `candidates`, `gc`, `project`, `handoff`, `history`, `supersede`, `invalidate`, `update`, `delete`) talk to the SQLite database directly and work with no daemon running at all.
+Hooks and the MCP server always talk to the daemon over its Unix socket. The Claude and Codex session-start hooks and MCP tool calls start the daemon if it is not already running (`daemon.autostart`, on by default). The Claude session-start hook says so in one line if it cannot start it. If the daemon is down anyway, a hook never blocks the agent — it writes a small record to the recovery journal on disk and moves on, and that record is imported once the daemon comes back. Most CLI commands (`status`, `search`, `remember`, `candidates`, `gc`, `project`, `handoff`, `history`, `supersede`, `invalidate`, `update`, `delete`) talk to the SQLite database directly and work with no daemon running at all.
 
 ## Requirements
 

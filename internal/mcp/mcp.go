@@ -6,6 +6,7 @@ import (
 	"github.com/spf13/cobra"
 
 	"mom/internal/config"
+	"mom/internal/daemon"
 )
 
 // NewCommand wires "mom mcp": resolve the standard mom paths (for the
@@ -23,6 +24,14 @@ func NewCommand() *cobra.Command {
 			}
 
 			srv := NewServer(cmd.InOrStdin(), cmd.OutOrStdout(), paths.SocketPath)
+			srv.ensureDaemon = func() {
+				cfg, err := config.LoadDefault()
+				if err != nil {
+					defaults := config.DefaultConfig()
+					cfg = &defaults
+				}
+				daemon.EnsureRunning(paths, cfg)
+			}
 			return srv.Run(cmd.Context())
 		},
 	}

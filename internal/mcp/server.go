@@ -50,6 +50,7 @@ type Server struct {
 
 	socketPath    string
 	daemonTimeout time.Duration
+	ensureDaemon  func()
 
 	tools     map[string]registeredTool
 	toolOrder []string
@@ -221,6 +222,9 @@ func (s *Server) handleToolsCall(ctx context.Context, params json.RawMessage) (T
 		return ToolCallResult{}, &rpcError{Code: codeInvalidParams, Message: fmt.Sprintf("unknown tool: %q", p.Name)}
 	}
 
+	if s.ensureDaemon != nil {
+		s.ensureDaemon()
+	}
 	return tool.handler(ctx, s, p.Arguments), nil
 }
 

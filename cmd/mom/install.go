@@ -52,6 +52,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"strconv"
 	"strings"
 	"time"
 
@@ -527,12 +528,25 @@ func writeFileAtomic(path string, data []byte) error {
 	return nil
 }
 
-// startDaemonProcess confirms the mom daemon is reachable at paths.SocketPath,
-// starting it as a detached background process (mom daemon) if not. It
-// returns once the daemon has answered a request or 5s have elapsed without
-// one becoming reachable.
+// startDaemonProcess restarts a running daemon so an installation or upgrade
+// uses the installed executable, then waits until the daemon is reachable.
 func startDaemonProcess(paths config.Paths) error {
 	if daemonReachable(paths.SocketPath, 2*time.Second) {
+		pidData, err := os.ReadFile(paths.PIDPath)
+		if err != nil {
+			return fmt.Errorf("cannot restart reachable daemon without its pidfile: %w", err)
+		}
+		pid, err := strconv.Atoi(strings.TrimSpace(string(pidData)))
+		if err != nil || pid <= 0 || !daemon.ProcessAlive(pid) {
+			return fmt.Errorf("cannot restart reachable daemon: invalid or stale pidfile %s", paths.PIDPath)
+		}
+		if err := daemon.StopDaemon(paths.PIDPath); err != nil {
+			return fmt.Errorf("stop existing daemon: %w", err)
+		}
+	}
+
+	// A service manager may have restarted the daemon already.
+	if daemonReachable(paths.SocketPath, 300*time.Millisecond) {
 		return nil
 	}
 

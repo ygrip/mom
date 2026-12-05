@@ -374,14 +374,9 @@ func TestInstall_ReadOnlyClaudeDir_ClearError(t *testing.T) {
 	}
 }
 
-// TestInstall_RealDaemon_StartsAndBecomesReachable is the one true
-// end-to-end test in this file: it builds the real "mom" binary and runs
-// "mom install" as a real subprocess against an isolated HOME/XDG
-// environment with neither agent directory present (so install only
-// exercises storage creation and daemon startup), then confirms the daemon
-// it spawned is actually reachable, and kills it via its own PID file
-// before the test exits so no background process is left running.
-func TestInstall_RealDaemon_StartsAndBecomesReachable(t *testing.T) {
+// TestInstall_RealDaemonLifecycle exercises installation, reinstallation and
+// MCP autostart using a real binary and an isolated HOME/XDG environment.
+func TestInstall_RealDaemonLifecycle(t *testing.T) {
 	if testing.Short() {
 		t.Skip("builds a real binary; skipped in -short")
 	}
@@ -428,6 +423,56 @@ func TestInstall_RealDaemon_StartsAndBecomesReachable(t *testing.T) {
 
 	if !daemonReachable(paths.SocketPath, 2*time.Second) {
 		t.Fatalf("daemon at %s not reachable after install", paths.SocketPath)
+	}
+
+	originalPID, err := os.ReadFile(paths.PIDPath)
+	if err != nil {
+		t.Fatalf("read original daemon pid: %v", err)
+	}
+	reinstall := exec.Command(binPath, "install")
+	reinstall.Env = env
+	if out, err := reinstall.CombinedOutput(); err != nil {
+		t.Fatalf("mom reinstall: %v\n%s", err, out)
+	}
+	newPID, err := os.ReadFile(paths.PIDPath)
+	if err != nil {
+		t.Fatalf("read restarted daemon pid: %v", err)
+	}
+	if string(originalPID) == string(newPID) {
+		t.Fatalf("reinstall kept the old daemon pid %s", originalPID)
+	}
+	if !daemonReachable(paths.SocketPath, 2*time.Second) {
+		t.Fatal("daemon not reachable after reinstall")
+	}
+
+	if err := daemon.StopDaemon(paths.PIDPath); err != nil {
+		t.Fatalf("stop daemon before MCP test: %v", err)
+	}
+	mcp := exec.Command(binPath, "mcp")
+	mcp.Env = env
+	mcp.Stdin = strings.NewReader(`{"jsonrpc":"2.0","id":1,"method":"tools/call","params":{"name":"mom_projects","arguments":{}}}` + "\n")
+	if out, err := mcp.CombinedOutput(); err != nil || strings.Contains(string(out), "daemon unreachable") {
+		t.Fatalf("MCP call after daemon stopped: %v\n%s", err, out)
+	}
+	if !daemonReachable(paths.SocketPath, 2*time.Second) {
+		t.Fatal("MCP call did not start the daemon")
+	}
+
+	if err := daemon.StopDaemon(paths.PIDPath); err != nil {
+		t.Fatalf("stop daemon before disabled-autostart test: %v", err)
+	}
+	if err := os.WriteFile(paths.ConfigPath, []byte("[daemon]\nautostart = false\n"), 0o600); err != nil {
+		t.Fatalf("disable autostart: %v", err)
+	}
+	mcpDisabled := exec.Command(binPath, "mcp")
+	mcpDisabled.Env = env
+	mcpDisabled.Stdin = strings.NewReader(`{"jsonrpc":"2.0","id":1,"method":"tools/call","params":{"name":"mom_projects","arguments":{}}}` + "\n")
+	out, err := mcpDisabled.CombinedOutput()
+	if err != nil || !strings.Contains(string(out), "daemon unreachable") {
+		t.Fatalf("MCP call with autostart disabled: %v\n%s", err, out)
+	}
+	if daemonReachable(paths.SocketPath, 300*time.Millisecond) {
+		t.Fatal("MCP call started daemon with autostart disabled")
 	}
 }
 
