@@ -52,6 +52,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"runtime"
 	"strconv"
 	"strings"
 	"time"
@@ -557,6 +558,10 @@ func startDaemonProcess(paths config.Paths) error {
 		return fmt.Errorf("resolve mom executable: %w", err)
 	}
 
+	if runtime.GOOS == "darwin" && restartLaunchAgent(momBin, runLaunchctl) {
+		return awaitDaemon(paths)
+	}
+
 	logPath := filepath.Join(paths.CacheDir, "daemon.log")
 	logFile, err := os.OpenFile(logPath, os.O_CREATE|os.O_WRONLY|os.O_APPEND, 0o600)
 	if err != nil {
@@ -573,7 +578,11 @@ func startDaemonProcess(paths config.Paths) error {
 	if err := cmd.Start(); err != nil {
 		return fmt.Errorf("start daemon process: %w", err)
 	}
+	return awaitDaemon(paths)
+}
 
+// awaitDaemon waits until a just-started daemon answers.
+func awaitDaemon(paths config.Paths) error {
 	const startupBudget = 5 * time.Second
 	deadline := time.Now().Add(startupBudget)
 	for time.Now().Before(deadline) {

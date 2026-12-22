@@ -90,6 +90,8 @@ The installer downloads the release binary for your platform, verifies it agains
 
 Binaries are also attached to each [GitHub release](https://github.com/ygrip/mom/releases) for manual download.
 
+On macOS, if you run the daemon as a launch agent labelled `dev.mom.daemon`, `mom install` restarts it through `launchd` instead of starting a second daemon beside it.
+
 Running `mom install` from a different location than before replaces the hook entries that pointed at the old binary, so hooks never fire twice.
 
 `mom install` also writes a small lazy agent skill (`SKILL.md` plus on-demand references) to `~/.agents/skills/mom` (Pi, Codex) and `~/.claude/skills/mom` (Claude Code) for each of `pi`/`codex`/`claude` found on `PATH`; refresh or remove it with `mom skill install` / `mom skill uninstall` (`mom uninstall` removes it too).
