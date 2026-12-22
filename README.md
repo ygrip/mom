@@ -297,3 +297,7 @@ git tag v0.2.0 && git push origin v0.2.0
 ```
 
 For contribution guidelines, see `AGENTS.md` (also referenced by `CLAUDE.md`).
+
+## License
+
+[Mozilla Public License 2.0](LICENSE). See [licensing scope and notices](LICENSING.md) and [branding](TRADEMARKS.md).
