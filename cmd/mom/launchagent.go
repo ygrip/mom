@@ -9,9 +9,15 @@ import (
 	"os"
 	"os/exec"
 	"strings"
+	"time"
 )
 
 const launchAgentLabel = "dev.mom.daemon"
+
+// launchAgentStartupBudget covers launchd's 10s respawn delay: macOS can kill
+// the first launch of a just-replaced binary on a code signature mismatch, and
+// only the retry starts.
+const launchAgentStartupBudget = 20 * time.Second
 
 // launchctlRunner runs launchctl with args and returns what it printed.
 type launchctlRunner func(args ...string) ([]byte, error)

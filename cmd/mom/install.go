@@ -559,7 +559,7 @@ func startDaemonProcess(paths config.Paths) error {
 	}
 
 	if runtime.GOOS == "darwin" && restartLaunchAgent(momBin, runLaunchctl) {
-		return awaitDaemon(paths)
+		return awaitDaemon(paths, launchAgentStartupBudget)
 	}
 
 	logPath := filepath.Join(paths.CacheDir, "daemon.log")
@@ -578,12 +578,14 @@ func startDaemonProcess(paths config.Paths) error {
 	if err := cmd.Start(); err != nil {
 		return fmt.Errorf("start daemon process: %w", err)
 	}
-	return awaitDaemon(paths)
+	return awaitDaemon(paths, spawnStartupBudget)
 }
 
+// spawnStartupBudget is how long a directly spawned daemon gets to answer.
+const spawnStartupBudget = 5 * time.Second
+
 // awaitDaemon waits until a just-started daemon answers.
-func awaitDaemon(paths config.Paths) error {
-	const startupBudget = 5 * time.Second
+func awaitDaemon(paths config.Paths, startupBudget time.Duration) error {
 	deadline := time.Now().Add(startupBudget)
 	for time.Now().Before(deadline) {
 		if daemonReachable(paths.SocketPath, 300*time.Millisecond) {
