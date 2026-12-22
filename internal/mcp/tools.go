@@ -137,7 +137,7 @@ func (s *Server) registerTools() {
 			"properties": {
 				"query": {"type": "string", "description": "free-text search query"},
 				"project": {"type": "string", "description": "optional project scope, as a full key like \"github.com/org/repo\" or a bare repo name (a bare name that fits two projects is refused, with the candidates listed). Defaults to the project detected from the MCP server process's own cwd (or dir), which is not necessarily yours -- mom_projects lists the valid keys. Results are isolated to that one project; naming another project reads that project only. Pass \"*\" to search all projects -- the only way to read across them."},
-				"dir": {"type": "string", "description": "optional: run as if this MCP server were invoked from this directory instead of its own process cwd -- lets a caller in a different repo than the server's launch directory get correct project detection"},
+				"dir": {"type": "string", "description": "optional: your repository's absolute path, used to detect the project when the server runs elsewhere"},
 				"type": {"type": "string", "enum": ["decision", "constraint", "learning", "anti-pattern", "convention", "rejected-approach", "workstream-state"], "description": "optional filter to one kind of memory"},
 				"status": {"type": "string", "enum": ["all", "candidate", "superseded", "latest"], "description": "optional status breadth filter: \"latest\" (default) matches automatic retrieval (verified/active only); \"all\" reaches every lifecycle status; \"candidate\"/\"superseded\" reach only that one status"},
 				"limit": {"type": "integer", "description": "maximum number of results to return for this call; overrides the server's default result cap (usually 5) up to an absolute ceiling of 50. Omit to use the default cap."}
@@ -152,7 +152,7 @@ func (s *Server) registerTools() {
 			"type": "object",
 			"properties": {
 				"project": {"type": "string", "description": "optional project scope; browses that one project only (\"*\" is not accepted -- use mom_search to look across projects). Defaults to the project detected from the MCP server process's own working directory, which is not necessarily the repository you are working in -- mom_projects lists the valid keys."},
-				"dir": {"type": "string", "description": "optional: run as if this MCP server were invoked from this directory instead of its own process cwd -- lets a caller in a different repo than the server's launch directory get correct project detection"},
+				"dir": {"type": "string", "description": "optional: your repository's absolute path, used to detect the project when the server runs elsewhere"},
 				"status": {"type": "string", "enum": ["all", "candidate", "verified", "active", "superseded", "deprecated", "invalidated", "disputed"], "default": "all", "description": "optional lifecycle status filter; defaults to all"},
 				"limit": {"type": "integer", "minimum": 1, "default": 5, "description": "maximum rows per page; defaults to 5"},
 				"page_token": {"type": "string", "description": "opaque continuation token; cannot be combined with project, status, or limit"}
@@ -181,7 +181,7 @@ func (s *Server) registerTools() {
 				"summary": {"type": "string", "description": "one-line summary"},
 				"body": {"type": "string", "description": "optional full body text"},
 				"project_id": {"type": "string", "description": "project this belongs to, as a full key like \"github.com/org/repo\". Omit only when the memory really is project-independent or you know the server shares your working directory: the fallback is the project detected from the MCP server process's own cwd, which is not necessarily the repository you are working in. The result says which project it resolved to -- check it."},
-				"dir": {"type": "string", "description": "optional: run as if this MCP server were invoked from this directory instead of its own process cwd -- lets a caller in a different repo than the server's launch directory get correct project detection"},
+				"dir": {"type": "string", "description": "optional: your repository's absolute path, used to detect the project when the server runs elsewhere"},
 				"organization": {"type": "string", "description": "optional organization scope"},
 				"component": {"type": "string", "description": "optional component scope"},
 				"workstream_id": {"type": "string", "description": "optional workstream scope"},
@@ -208,12 +208,12 @@ func (s *Server) registerTools() {
 		json.RawMessage(`{
 			"type": "object",
 			"properties": {
-				"old_id": {"type": "string", "description": "id of the currently active memory being superseded"},
+				"old_id": {"type": "string", "description": "id of the verified or active memory being superseded"},
 				"type": {"type": "string", "enum": ["decision", "constraint", "learning", "anti-pattern", "convention", "rejected-approach"], "description": "kind of knowledge the replacement records; same vocabulary as mom_remember's type"},
 				"title": {"type": "string", "description": "short title"},
 				"summary": {"type": "string", "description": "one-line summary"},
 				"body": {"type": "string", "description": "optional full body text"},
-				"project_id": {"type": "string", "description": "project this belongs to, as a full key like \"github.com/org/repo\". Omit only when the memory really is project-independent or you know the server shares your working directory: the fallback is the project detected from the MCP server process's own cwd, which is not necessarily the repository you are working in. The result says which project it resolved to -- check it."},
+				"project_id": {"type": "string", "description": "optional new project; omit to keep the old memory's scope"},
 				"organization": {"type": "string", "description": "optional organization scope"},
 				"component": {"type": "string", "description": "optional component scope"},
 				"workstream_id": {"type": "string", "description": "optional workstream scope"},
@@ -273,7 +273,7 @@ func (s *Server) registerTools() {
 			"properties": {
 				"project": {"type": "string", "description": "optional; one project only (\"*\" is not accepted). Defaults to the project detected from cwd (mom_projects lists valid keys)"},
 				"branch": {"type": "string", "description": "git branch whose active workstream to summarize; omit for a project-only minimal handoff (no active workstream)"},
-				"dir": {"type": "string", "description": "optional: run as if this MCP server were invoked from this directory instead of its own process cwd -- lets a caller in a different repo than the server's launch directory get correct project detection"}
+				"dir": {"type": "string", "description": "optional: your repository's absolute path, used to detect the project when the server runs elsewhere"}
 			}
 		}`),
 		handleHandoff)
@@ -290,7 +290,7 @@ func (s *Server) registerTools() {
 				"status": {"type": "string", "enum": ["active", "completed", "abandoned"], "description": "lifecycle: defaults to \"active\" for a new workstream; set \"completed\" or \"abandoned\" to stop it being handed off"},
 				"project_id": {"type": "string", "description": "optional project scope; defaults to the project detected from the MCP server process's own cwd"},
 				"branch": {"type": "string", "description": "optional git branch; defaults to the branch detected from the MCP server process's own cwd"},
-				"dir": {"type": "string", "description": "optional: run as if this MCP server were invoked from this directory instead of its own process cwd -- lets a caller in a different repo than the server's launch directory get correct project detection"}
+				"dir": {"type": "string", "description": "optional: your repository's absolute path, used to detect the project when the server runs elsewhere"}
 			}
 		}`),
 		handleWorkstreamSet)

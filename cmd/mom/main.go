@@ -9,6 +9,7 @@ import (
 	"mom/internal/hooks/claude"
 	"mom/internal/hooks/codex"
 	"mom/internal/mcp"
+	"mom/internal/version"
 )
 
 func main() {
@@ -19,8 +20,9 @@ func main() {
 
 func newRootCmd() *cobra.Command {
 	root := &cobra.Command{
-		Use:   "mom",
-		Short: "Mom — local-first memory for coding agents",
+		Use:     "mom",
+		Short:   "Mom — local-first memory for coding agents",
+		Version: version.String(),
 	}
 
 	root.AddCommand(daemon.NewCommand())

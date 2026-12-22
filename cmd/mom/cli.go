@@ -48,6 +48,7 @@ func cliCommands() []*cobra.Command {
 		newHandoffCmd(),
 		newCandidatesCmd(),
 		newCandidateCmd(),
+		newVersionCmd(),
 	}
 }
 

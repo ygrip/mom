@@ -27,6 +27,7 @@ import (
 	"database/sql"
 	"encoding/hex"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"log"
 	"os"
@@ -75,9 +76,9 @@ func WriteEvent(recoveryDir string, ev RecoveryEvent) error {
 	// Redact only Payload (the free-form part a caller controls) — Type/
 	// Session/Project/Timestamp are structural metadata, not payload.
 	if len(ev.Payload) > 0 {
-		redacted := redaction.Redact(string(ev.Payload))
-		if !json.Valid([]byte(redacted)) {
-			return fmt.Errorf("recovery: redacted event payload is not valid JSON")
+		redacted, err := redaction.RedactJSON(ev.Payload)
+		if err != nil {
+			return fmt.Errorf("recovery: redact event payload: %w", err)
 		}
 		ev.Payload = json.RawMessage(redacted)
 	}
@@ -94,18 +95,19 @@ func WriteEvent(recoveryDir string, ev RecoveryEvent) error {
 	}
 	path := filepath.Join(recoveryDir, name)
 
-	// O_EXCL: the name includes random entropy (see recoveryFileName), so
-	// a collision would indicate something is wrong rather than being an
-	// expected race; fail loudly instead of silently overwriting/
-	// appending to an unrelated file.
-	f, err := os.OpenFile(path, os.O_WRONLY|os.O_CREATE|os.O_EXCL, 0o600)
-	if err != nil {
-		return fmt.Errorf("recovery: create recovery file %s: %w", path, err)
-	}
-	defer f.Close()
+	return writeFileThenRename(path, data)
+}
 
-	if _, err := f.Write(data); err != nil {
+// writeFileThenRename makes path appear only once it is complete, so a running
+// Import can never read half a record and then delete the file.
+func writeFileThenRename(path string, data []byte) error {
+	partial := path + ".partial"
+	if err := os.WriteFile(partial, data, 0o600); err != nil {
 		return fmt.Errorf("recovery: write recovery file %s: %w", path, err)
+	}
+	if err := os.Rename(partial, path); err != nil {
+		_ = os.Remove(partial)
+		return fmt.Errorf("recovery: publish recovery file %s: %w", path, err)
 	}
 	return nil
 }
@@ -167,6 +169,8 @@ func Import(ctx context.Context, db *sql.DB, recoveryDir string) (imported int, 
 		return 0, fmt.Errorf("recovery: read recovery dir %s: %w", recoveryDir, err)
 	}
 
+	// One unreadable file must not block every file after it.
+	var failures []error
 	for _, entry := range entries {
 		if entry.IsDir() || !strings.HasSuffix(entry.Name(), recoveryFileExt) {
 			continue
@@ -189,12 +193,26 @@ func Import(ctx context.Context, db *sql.DB, recoveryDir string) (imported int, 
 		}
 
 		if err := importFile(ctx, db, store, path, name); err != nil {
-			return imported, err
+			failures = append(failures, quarantineIfUnreadable(path, err))
+			continue
 		}
 		imported++
 	}
 
-	return imported, nil
+	return imported, errors.Join(failures...)
+}
+
+// quarantineIfUnreadable renames a file that can never be imported so later
+// runs skip it, keeping its content for inspection. Other failures may be
+// temporary and leave the file in place.
+func quarantineIfUnreadable(path string, cause error) error {
+	if !errors.Is(cause, bufio.ErrTooLong) {
+		return cause
+	}
+	if err := os.Rename(path, path+".bad"); err != nil {
+		return errors.Join(cause, fmt.Errorf("recovery: quarantine %s: %w", path, err))
+	}
+	return cause
 }
 
 // isImported reports whether filename already has a row in

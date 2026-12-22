@@ -157,14 +157,16 @@ func prepareEventRow(ev events.Event) (id string, payloadJSON string, err error)
 	}
 
 	// §30.1 requires secrets be redacted before a payload is journaled.
-	// Redact the marshaled JSON directly rather than walking ev.Payload's
-	// values, since Marker ("[REDACTED]") contains no characters that can
-	// break JSON syntax when substituted inside a string value.
-	redacted := redaction.Redact(string(raw))
-	if !json.Valid([]byte(redacted)) {
-		return "", "", fmt.Errorf("journal: redacted event payload is not valid JSON")
+	raw, err = redaction.RedactJSON(raw)
+	if err != nil {
+		return "", "", fmt.Errorf("journal: redact event payload: %w", err)
 	}
-	raw = []byte(redacted)
+	// Truncate only after redacting, so a cut cannot split a secret into a
+	// form the patterns no longer match.
+	raw, err = truncatePayload(raw)
+	if err != nil {
+		return "", "", err
+	}
 
 	id, err = newEventID()
 	if err != nil {

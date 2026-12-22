@@ -85,6 +85,13 @@ type Query struct {
 	// Limit caps the number of rows returned, most-relevant first. Zero
 	// means DefaultLimit.
 	Limit int
+
+	// visibleTo, when set, drops other projects' rows in SQL so they cannot
+	// crowd this scope's own memories out of the bounded candidate pool.
+	// ScopeScore remains the final isolation gate.
+	visibleTo *RequestScope
+	// eligibleOnly restricts rows to the statuses automatic retrieval uses.
+	eligibleOnly bool
 }
 
 // Result pairs a matched memory with its lexical relevance to the query
@@ -125,7 +132,7 @@ func Search(ctx context.Context, db *sql.DB, q Query) ([]Result, error) {
 		return nil, ErrEmptyText
 	}
 
-	terms := distinctTermSet(queryTerms(q.Text))
+	terms := capTerms(distinctTermSet(queryTerms(q.Text)))
 	if len(terms) == 0 {
 		return nil, nil
 	}
@@ -197,6 +204,16 @@ func Search(ctx context.Context, db *sql.DB, q Query) ([]Result, error) {
 	if q.Status != nil {
 		query += " AND m.status = ?"
 		args = append(args, string(*q.Status))
+	}
+
+	if q.visibleTo != nil && !q.visibleTo.AllProjects {
+		projectID := q.visibleTo.ProjectID
+		query += " AND (COALESCE(m.project_id, '') = '' OR m.project_id = ? OR substr(m.project_id, -(length(?) + 1)) = '/' || ?)"
+		args = append(args, projectID, projectID, projectID)
+	}
+	if q.eligibleOnly {
+		query += " AND m.status IN (?, ?)"
+		args = append(args, string(memory.StatusVerified), string(memory.StatusActive))
 	}
 
 	// SQLite's bm25() is more-negative-is-better (it returns a
@@ -297,7 +314,8 @@ func Search(ctx context.Context, db *sql.DB, q Query) ([]Result, error) {
 		if len(coverageTerms) <= 1 {
 			return 1
 		}
-		return float64(coverage[id]) / float64(len(coverageTerms))
+		wanted := min(len(coverageTerms), maxCoverageTerms)
+		return min(1, float64(coverage[id])/float64(wanted))
 	}
 
 	results := make([]Result, len(matched))
@@ -350,6 +368,28 @@ var stopwords = map[string]bool{
 	"to": true, "was": true, "we": true, "were": true, "what": true,
 	"when": true, "where": true, "which": true, "who": true, "will": true,
 	"with": true, "you": true, "your": true,
+	"also": true, "am": true, "been": true, "being": true, "can": true,
+	"could": true, "did": true, "do": true, "does": true, "had": true,
+	"just": true, "let": true, "me": true, "my": true, "need": true,
+	"not": true, "please": true, "should": true, "them": true, "they": true,
+	"would": true,
+}
+
+const (
+	// maxQueryTerms bounds how many distinct words one query searches. A
+	// pasted log or spec would otherwise run one coverage query per word.
+	maxQueryTerms = 32
+	// maxCoverageTerms is the most words a memory must match for full
+	// coverage, so a long prompt does not push every memory below the
+	// relevance floor.
+	maxCoverageTerms = 12
+)
+
+func capTerms(terms []string) []string {
+	if len(terms) > maxQueryTerms {
+		return terms[:maxQueryTerms]
+	}
+	return terms
 }
 
 // queryTerms strips surrounding punctuation and symbols before dropping

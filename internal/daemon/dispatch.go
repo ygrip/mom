@@ -218,7 +218,9 @@ func dispatchContext(ctx context.Context, db *sql.DB, cfg *config.Config, req Re
 	recordContextMetrics(ctx, db, time.Since(start), len(ranked))
 
 	workstreamBlock := activeWorkstreamContext(ctx, db, scope.ProjectID, req.Session)
-	rendered := retrieval.RenderWithWorkstream(ranked, workstreamBlock, cfg.Context.TargetTokens, cfg.Context.MaxTokens)
+	history := sessionKey{db, req.Session}
+	fresh, freshWorkstream := injections.unseen(history, ranked, workstreamBlock)
+	rendered := retrieval.RenderWithWorkstream(fresh, freshWorkstream, cfg.Context.TargetTokens, cfg.Context.MaxTokens)
 
 	// Render may drop trailing entries to fit the hard token budget, and
 	// does not report which of its input results survived that trim, so
@@ -226,11 +228,17 @@ func dispatchContext(ctx context.Context, db *sql.DB, cfg *config.Config, req Re
 	// appear in the final rendered text (Render always includes a
 	// memory's own ID verbatim in its entry — see renderEntry).
 	var ids []string
-	for _, r := range ranked {
+	var shown []retrieval.RankedResult
+	for _, r := range fresh {
 		if strings.Contains(rendered, r.Memory.ID) {
 			ids = append(ids, r.Memory.ID)
+			shown = append(shown, r)
 		}
 	}
+	if freshWorkstream != "" && !strings.Contains(rendered, freshWorkstream) {
+		freshWorkstream = ""
+	}
+	injections.record(history, shown, freshWorkstream)
 
 	tokens := estimateTokens(rendered)
 	_ = metrics.Bump(ctx, db, "context_tokens_injected", int64(tokens))
@@ -756,15 +764,13 @@ func dispatchSupersede(ctx context.Context, db *sql.DB, req Request) Response {
 		status = s
 	}
 
-	projectID := r.ProjectID
-	organization := r.Organization
-	if projectID == "" {
-		scope, err := detectScope(ctx, db, req.CWD)
-		if err != nil {
-			return NewErrorResponse(ErrCodeInvalidRequest, err.Error())
+	store := memory.NewStore(db)
+	old, err := store.Get(ctx, req.MemoryID)
+	if err != nil {
+		if errors.Is(err, memory.ErrNotFound) {
+			return NewErrorResponse(ErrCodeNotFound, fmt.Sprintf("no memory with id %q", req.MemoryID))
 		}
-		projectID = scope.ProjectID
-		organization = scope.Organization
+		return NewErrorResponse(ErrCodeInternal, fmt.Sprintf("supersede %q: %v", req.MemoryID, err))
 	}
 
 	id, err := generateMemoryID(typ)
@@ -776,8 +782,8 @@ func dispatchSupersede(ctx context.Context, db *sql.DB, req Request) Response {
 		ID:           id,
 		Type:         typ,
 		Status:       status,
-		ProjectID:    nullString(projectID),
-		Organization: nullString(organization),
+		ProjectID:    nullString(r.ProjectID),
+		Organization: nullString(r.Organization),
 		Component:    nullString(r.Component),
 		WorkstreamID: nullString(r.WorkstreamID),
 		Title:        r.Title,
@@ -785,8 +791,8 @@ func dispatchSupersede(ctx context.Context, db *sql.DB, req Request) Response {
 		Body:         nullString(r.Body),
 		Evidence:     r.Evidence,
 	}
+	newMemory.InheritScope(old)
 
-	store := memory.NewStore(db)
 	created, err := store.Supersede(ctx, req.MemoryID, newMemory)
 	if err != nil {
 		if errors.Is(err, memory.ErrNotFound) {
@@ -799,7 +805,7 @@ func dispatchSupersede(ctx context.Context, db *sql.DB, req Request) Response {
 	}
 
 	detail := toMemoryDetail(created)
-	return Response{MemoryID: created.ID, Memory: &detail}
+	return Response{MemoryID: created.ID, Memory: &detail, Project: created.ProjectID.String}
 }
 
 // dispatchInvalidate implements the "invalidate" action (§9, §53): mark a
@@ -888,7 +894,7 @@ func dispatchUpdate(ctx context.Context, db *sql.DB, req Request) Response {
 		m.WorkstreamID = nullString(*u.WorkstreamID)
 	}
 
-	if err := store.Update(ctx, m); err != nil {
+	if err := store.UpdateContent(ctx, m); err != nil {
 		return NewErrorResponse(ErrCodeInvalidRequest, fmt.Sprintf("update %q: %v", req.MemoryID, err))
 	}
 
@@ -981,13 +987,14 @@ func dispatchRemember(ctx context.Context, db *sql.DB, req Request) Response {
 	}
 
 	store := memory.NewStore(db)
-	if err := store.Create(ctx, m); err != nil {
+	storedID, err := store.CreateUnlessDuplicate(ctx, m)
+	if err != nil {
 		return NewErrorResponse(ErrCodeInternal, fmt.Sprintf("remember: %v", err))
 	}
 
 	// Report the scope this actually landed in — see Response.Project for
 	// why an unreported default is a problem worth a field.
-	return Response{MemoryID: m.ID, Project: m.ProjectID.String}
+	return Response{MemoryID: storedID, Project: m.ProjectID.String}
 }
 
 // dispatchSessionStart implements the "session_start" action as a
@@ -1020,6 +1027,9 @@ func dispatchSessionStart(ctx context.Context, db *sql.DB, cfg *config.Config, r
 		_, _ = project.NewProjectStore(db).UpsertSeen(ctx, scope.ProjectID, scope.Organization, remoteURL)
 	}
 
+	// A new, resumed or compacted session no longer holds what it was given.
+	injections.forget(sessionKey{db, req.Session})
+
 	store := project.NewSessionStore(db)
 	if err := store.StartSession(ctx, req.Session, req.Agent, scope.ProjectID, req.Branch); err != nil {
 		return NewErrorResponse(ErrCodeInternal, fmt.Sprintf("session_start: %v", err))
@@ -1047,6 +1057,8 @@ func dispatchSessionBlock(ctx context.Context, db *sql.DB, cfg *config.Config, r
 	if err != nil {
 		return NewErrorResponse(ErrCodeInvalidRequest, err.Error())
 	}
+	// PreCompact asks for this block just before the context is summarized.
+	injections.forget(sessionKey{db, req.Session})
 	return Response{Context: buildSessionOpenBlock(ctx, db, scope, req.Branch, cfg)}
 }
 
@@ -1058,6 +1070,8 @@ func dispatchSessionEnd(ctx context.Context, db *sql.DB, req Request) Response {
 	if strings.TrimSpace(req.Session) == "" {
 		return NewErrorResponse(ErrCodeInvalidRequest, `session_end requires "session"`)
 	}
+
+	injections.forget(sessionKey{db, req.Session})
 
 	store := project.NewSessionStore(db)
 	if err := store.EndSession(ctx, req.Session); err != nil {
@@ -1324,7 +1338,7 @@ func findContradictingMemory(ctx context.Context, store *memory.Store, projectID
 			continue
 		}
 		for _, c := range candidates {
-			if c.ID == excludeID {
+			if c.ID == excludeID || c.ProjectID.String != projectID {
 				continue
 			}
 			if !candidate.IsContradictory(c.Summary, summary) {
@@ -1370,7 +1384,7 @@ func findMatchingCandidate(ctx context.Context, store *memory.Store, projectID, 
 		return nil
 	}
 	for _, c := range candidates {
-		if c.Title != title {
+		if c.ProjectID.String != projectID || c.Title != title {
 			continue
 		}
 		if !candidate.IsDuplicateText(c.Summary, summary) {

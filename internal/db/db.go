@@ -57,7 +57,9 @@ func Open(path string) (*sql.DB, error) {
 // creates and immediately drops a scratch virtual table rather than trusting
 // pragma_compile_options, since that's what actually exercises the module.
 func probeFTS5(sqlDB *sql.DB) error {
-	const probeTable = "_mom_fts5_probe"
+	// temp. keeps the probe private to this connection: no write to the
+	// database file, and no race with another process opening it.
+	const probeTable = "temp._mom_fts5_probe"
 
 	if _, err := sqlDB.Exec(fmt.Sprintf(
 		"CREATE VIRTUAL TABLE IF NOT EXISTS %s USING fts5(x)", probeTable,

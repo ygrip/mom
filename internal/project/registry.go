@@ -172,7 +172,10 @@ func (s *SessionStore) StartSession(ctx context.Context, id, agent, projectID, b
 
 	_, err := s.db.ExecContext(ctx, `
 		INSERT INTO sessions (id, agent, project_id, branch, started_at, ended_at, status)
-		VALUES (?, ?, ?, ?, ?, NULL, ?)`,
+		VALUES (?, ?, ?, ?, ?, NULL, ?)
+		ON CONFLICT (id) DO UPDATE SET
+			agent = excluded.agent, project_id = excluded.project_id,
+			branch = excluded.branch, ended_at = NULL, status = excluded.status`,
 		id, agent, projectID, branchArg, time.Now().UTC(), SessionStatusActive,
 	)
 	if err != nil {

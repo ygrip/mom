@@ -8,6 +8,8 @@ import (
 	"fmt"
 	"io"
 	"time"
+
+	"mom/internal/version"
 )
 
 // protocolVersion is the MCP protocol revision this server speaks in its
@@ -184,7 +186,7 @@ func (s *Server) handleInitialize() initializeResult {
 	return initializeResult{
 		ProtocolVersion: protocolVersion,
 		Capabilities:    map[string]any{"tools": map[string]any{}},
-		ServerInfo:      serverInfo{Name: serverName, Version: "0.1.0"},
+		ServerInfo:      serverInfo{Name: serverName, Version: version.String()},
 		Instructions:    serverInstructions,
 	}
 }

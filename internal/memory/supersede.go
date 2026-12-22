@@ -19,9 +19,9 @@ import (
 )
 
 // Supersede atomically replaces the memory identified by oldID with
-// newMemory: it validates oldID exists and is currently StatusActive (the
-// only state from which this operation is permitted — lifecycle.go's graph
-// models `active -> superseded` as the supersession edge), stamps
+// newMemory: it validates oldID exists and is currently authoritative
+// (StatusVerified or StatusActive, the two states lifecycle.go lets move to
+// superseded), stamps
 // newMemory.SupersedesID to point at oldID, inserts newMemory, and
 // transitions oldID to StatusSuperseded — all inside a single transaction.
 // Either both writes land or neither does: there is never a window where
@@ -37,13 +37,9 @@ func (s *Store) Supersede(ctx context.Context, oldID string, newMemory *Memory) 
 		return nil, fmt.Errorf("memory: supersede %q: %w", oldID, err)
 	}
 
+	redactContent(newMemory)
+	stampTimes(newMemory)
 	now := time.Now().UTC()
-	if newMemory.CreatedAt.IsZero() {
-		newMemory.CreatedAt = now
-	}
-	if newMemory.UpdatedAt.IsZero() {
-		newMemory.UpdatedAt = now
-	}
 	newMemory.SupersedesID = sql.NullString{String: oldID, Valid: true}
 
 	err := db.RetryBusy(db.BusyRetryBudget, func() error {
@@ -61,7 +57,7 @@ func (s *Store) Supersede(ctx context.Context, oldID string, newMemory *Memory) 
 		if err != nil {
 			return fmt.Errorf("memory: supersede %q: look up old memory: %w", oldID, err)
 		}
-		if Status(oldStatus) != StatusActive {
+		if !Status(oldStatus).AutomaticRetrievalEligible() {
 			return fmt.Errorf(
 				"memory: supersede %q: old memory has status %q, must be %q to be superseded",
 				oldID, oldStatus, StatusActive,

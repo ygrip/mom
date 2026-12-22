@@ -42,7 +42,24 @@ func estimateTokens(s string) int {
 // wording, and it costs one bracketed word to state instead.
 func renderEntry(r RankedResult) string {
 	m := r.Memory
-	return m.ID + " · [" + string(m.Type) + "] " + m.Title + "\n" + m.Summary
+	title := truncate(m.Title, maxRenderedTitle)
+	summary := truncate(m.Summary, maxRenderedSummary)
+	return m.ID + " · [" + string(m.Type) + "] " + title + "\n" + summary
+}
+
+// Automatic context shows only the start of a long title or summary; mom_get
+// returns the full text. Without this one oversized entry empties the block.
+const (
+	maxRenderedTitle   = 150
+	maxRenderedSummary = 300
+)
+
+func truncate(text string, maxRunes int) string {
+	runes := []rune(text)
+	if len(runes) <= maxRunes {
+		return text
+	}
+	return string(runes[:maxRunes]) + "…"
 }
 
 // Render formats results into mom's automatic "[MOM]" context block,

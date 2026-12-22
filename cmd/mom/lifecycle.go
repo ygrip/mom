@@ -120,7 +120,7 @@ func newUpdateCmd() *cobra.Command {
 				m.WorkstreamID = nullString(workstream)
 			}
 
-			if err := store.Update(ctx, m); err != nil {
+			if err := store.UpdateContent(ctx, m); err != nil {
 				return fmt.Errorf("update %q: %w", id, err)
 			}
 

@@ -52,6 +52,8 @@ import (
 // case — callers should treat "no error and len(result) == 0" as "no memory
 // context to render," never retry, pad, or surface it as a failure.
 func RetrieveEligible(ctx context.Context, db *sql.DB, q Query, req RequestScope, now time.Time, cfg RankConfig) ([]RankedResult, error) {
+	q.visibleTo = &req
+	q.eligibleOnly = true
 	ranked, err := Rank(ctx, db, q, req, now, cfg)
 	if err != nil {
 		return nil, fmt.Errorf("retrieval: retrieve eligible: %w", err)
@@ -147,6 +149,7 @@ func SearchWithStatus(ctx context.Context, db *sql.DB, q Query, req RequestScope
 		return nil, fmt.Errorf("retrieval: search with status: unknown status filter %q", statusFilter)
 	}
 
+	q.visibleTo = &req
 	results, err := Search(ctx, db, q)
 	if err != nil {
 		return nil, fmt.Errorf("retrieval: search with status: %w", err)

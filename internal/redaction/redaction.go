@@ -34,8 +34,10 @@ var defaultPatterns = []*regexp.Regexp{
 	regexp.MustCompile(`(?i)\bBearer\s+[\w\-.]{10,}`),
 
 	// Cookies: header lines and common session-cookie-shaped assignments.
-	regexp.MustCompile(`(?i)Set-Cookie:\s*.+`),
-	regexp.MustCompile(`(?i)Cookie:\s*.+`),
+	// A name=value pair is required, so prose such as "Cookie: must be Lax"
+	// survives.
+	regexp.MustCompile(`(?i)Set-Cookie:\s*[^\s=;]+=.+`),
+	regexp.MustCompile(`(?i)Cookie:\s*[^\s=;]+=.+`),
 	regexp.MustCompile(`(?i)\b(?:session[_-]?id|sess[_-]?id)\s*[:=]\s*['"]?[\w\-.]{8,}`),
 
 	// Specific, well-known API key / access token shapes.

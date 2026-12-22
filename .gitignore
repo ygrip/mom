@@ -12,3 +12,9 @@
 
 # Personal planning notes: keep locally, never publish
 MOM_IMPLEMENTATION_PLAN_v2.md
+
+# Release build output
+/dist/
+
+# OS noise
+.DS_Store

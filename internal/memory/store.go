@@ -53,13 +53,8 @@ func (s *Store) Create(ctx context.Context, m *Memory) error {
 		return err
 	}
 
-	now := time.Now().UTC()
-	if m.CreatedAt.IsZero() {
-		m.CreatedAt = now
-	}
-	if m.UpdatedAt.IsZero() {
-		m.UpdatedAt = now
-	}
+	redactContent(m)
+	stampTimes(m)
 
 	return db.RetryBusy(db.BusyRetryBudget, func() error {
 		tx, err := s.db.BeginTx(ctx, nil)
@@ -249,6 +244,7 @@ func (s *Store) Update(ctx context.Context, m *Memory) error {
 		return fmt.Errorf("memory: update %q: %w", m.ID, err)
 	}
 
+	redactContent(m)
 	m.UpdatedAt = time.Now().UTC()
 
 	return db.RetryBusy(db.BusyRetryBudget, func() error {

@@ -35,7 +35,7 @@ import "fmt"
 // Graph (see package doc for the disputed resolution / "rejected" note):
 //
 //	candidate  -> verified, disputed, invalidated (§31 gc expiry)
-//	verified   -> active, disputed, invalidated (a verified memory later found wrong)
+//	verified   -> active, superseded, disputed, invalidated (a verified memory later found wrong)
 //	active     -> superseded, deprecated, invalidated, disputed
 //	disputed   -> active, verified (a side wins), invalidated, superseded (a side loses)
 //	invalidated, superseded, deprecated -> (terminal, no outgoing edges)
@@ -55,6 +55,7 @@ var legalTransitions = map[Status]map[Status]bool{
 	},
 	StatusVerified: {
 		StatusActive:      true,
+		StatusSuperseded:  true,
 		StatusDisputed:    true,
 		StatusInvalidated: true,
 	},

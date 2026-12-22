@@ -22,7 +22,7 @@ RETRIEVE sparingly.
 
 ## Architecture
 
-- **CLI** (`mom`) — install/uninstall/purge, doctor, status, search, remember, history, supersede, invalidate, update, delete, candidates, project list/config, gc, handoff.
+- **CLI** (`mom`) — install/uninstall/purge, version, doctor, status, search, remember, history, supersede, invalidate, update, delete, candidates, project list/config, gc, handoff.
 - **Daemon** — a background process serving requests over a Unix domain socket, backed by a single centralized SQLite database (WAL mode, FTS5 full-text search).
 - **Hooks** — thin, fail-open adapters for Claude Code (SessionStart, UserPromptSubmit, PostToolUse, Stop, SessionEnd, PreCompact) and Codex, translating harness-specific events into an agent-neutral internal model.
 - **MCP server** — a stdio JSON-RPC server exposing `mom_search`, `mom_get`, `mom_knows`, `mom_remember`, `mom_history`, `mom_supersede`, `mom_invalidate`, `mom_update`, `mom_delete`, `mom_handoff`, `mom_workstream_set`, and `mom_projects` for agents that support the Model Context Protocol.
@@ -59,40 +59,45 @@ Hooks and the MCP server always talk to the daemon over its Unix socket. The Cla
 
 ## Requirements
 
-- A Go toolchain (https://go.dev/dl/). Mom is pure Go — `modernc.org/sqlite` is a cgo-free SQLite driver — so no C compiler is needed.
-- macOS, Linux, or Windows 10 version 1803 or newer. The daemon listens on a Unix domain socket, which Windows has supported natively since that release; older Windows builds cannot run the daemon.
+- macOS, Linux, or Windows 10 version 1803 or newer (amd64 or arm64). The daemon listens on a Unix domain socket, which Windows has supported natively since that release; older Windows builds cannot run the daemon.
+- Nothing else to run a release: `mom` is one static binary. A Go toolchain (the version in `go.mod`) is needed only to build from source — `modernc.org/sqlite` is cgo-free, so no C compiler either way.
 
 ## Quick install
-
-Clone the source and run the installer locally.
 
 **macOS / Linux:**
 
 ```bash
-git clone git@github.com:ygrip/mom.git && cd mom
-./install.sh
+curl -fsSL https://raw.githubusercontent.com/ygrip/mom/main/install.sh | sh
 ```
 
-Installs to `~/.local/bin` (override with `INSTALL_DIR=...`).
+Installs to `~/.local/bin`.
 
 **Windows (PowerShell):**
 
 ```powershell
-git clone git@github.com:ygrip/mom.git
-cd mom
-powershell -ExecutionPolicy Bypass -File .\install.ps1
+irm https://raw.githubusercontent.com/ygrip/mom/main/install.ps1 | iex
 ```
 
-Installs to `%LOCALAPPDATA%\Programs\mom` (override with `$env:INSTALL_DIR`). Windows will not let an executable be overwritten while it runs, so the script stops a mom daemon started from the same location before replacing the binary; `mom install` then starts a fresh one.
+Installs to `%LOCALAPPDATA%\Programs\mom`. Windows will not let an executable be overwritten while it runs, so the script stops a mom daemon started from the same location first; `mom install` then starts a fresh one.
 
-Either script builds `mom` from source, puts it in the install directory, and runs `mom install` to wire up Claude Code / Codex hooks, MCP, and the daemon. Neither one edits your `PATH` — they print the command to add the install directory yourself if it is missing.
+The installer downloads the release binary for your platform, verifies it against the release's `checksums.txt`, puts it in the install directory, and runs `mom install` to wire up Claude Code / Codex hooks, MCP, and the daemon. It never edits your `PATH`, and it warns about any other `mom` on your `PATH` without deleting it. Re-run it to upgrade. `mom version` shows what you are running.
+
+| Variable | Effect |
+| --- | --- |
+| `MOM_VERSION` | Release tag to install, e.g. `v0.2.0` (default: latest) |
+| `INSTALL_DIR` | Install directory |
+| `MOM_SKIP_SETUP=1` | Install the binary only; do not run `mom install` |
+
+Binaries are also attached to each [GitHub release](https://github.com/ygrip/mom/releases) for manual download.
+
+Running `mom install` from a different location than before replaces the hook entries that pointed at the old binary, so hooks never fire twice.
 
 `mom install` also writes a small lazy agent skill (`SKILL.md` plus on-demand references) to `~/.agents/skills/mom` (Pi, Codex) and `~/.claude/skills/mom` (Claude Code) for each of `pi`/`codex`/`claude` found on `PATH`; refresh or remove it with `mom skill install` / `mom skill uninstall` (`mom uninstall` removes it too).
 
-**Build manually instead of using the script:**
+**Build from source instead:**
 
 ```bash
-git clone git@github.com:ygrip/mom.git && cd mom
+git clone https://github.com/ygrip/mom.git && cd mom
 go build -o mom ./cmd/mom
 ./mom install
 ```
@@ -251,9 +256,26 @@ mom uninstall                         # removes hooks + MCP registration only �
 mom purge --yes                       # removes hooks + MCP AND deletes all stored data (irreversible)
 ```
 
+## Context and storage efficiency
+
+**What reaches the model**
+
+- A memory or workstream summary already given to a session is not injected again on later prompts. It is re-sent when its text changes, after the session starts, resumes, compacts or restarts the daemon, and after 20 prompts.
+- Long titles and summaries are shortened in automatic context (150 and 300 characters); `mom get` / `mom_get` returns the full text.
+- Queries ignore filler words and use at most 32 distinct words, so a pasted log does not slow the prompt hook.
+- Other projects' memories are filtered out inside SQLite, so they cannot crowd out this project's matches.
+
+**What is stored**
+
+- Writing a memory identical to an existing one (same type, scope and text) through the daemon or MCP returns the existing id.
+- Journaled payload fields are capped at 8 KiB each, keeping the start and the end.
+- Events expire after the `retention` settings; the daemon applies them at startup and then on its interval.
+- `mom gc` and the daemon rewrite the database file when at least 4 MiB and a quarter of it is free space.
+- Migrations that change schema objects first write `mom.db.backup-*` next to the database. Mom never deletes these; remove old ones yourself once you no longer need them.
+
 ## Data and privacy
 
-Mom stores memory in a local SQLite database, outside project repositories. It can contain information captured from prompts, tool events, and agent decisions. Treat the local database, recovery journal, and backups as sensitive: keep them out of version control and avoid storing credentials or private customer data. Redaction is best-effort and is not a substitute for reviewing captured content.
+Mom stores memory in a local SQLite database, outside project repositories. It can contain information captured from prompts, tool events, and agent decisions. Treat the local database, recovery journal, and backups as sensitive: keep them out of version control and avoid storing credentials or private customer data. Both journaled events and memory text (title, summary, body, evidence) are redacted before being written; memories recorded by older versions are not rewritten unless you edit them. Redaction is best-effort and is not a substitute for reviewing captured content.
 
 ## Development
 
@@ -262,6 +284,14 @@ go build ./...
 go vet ./...
 gofmt -l .
 go test ./...
+```
+
+CI builds, vets and tests on Linux and macOS, builds and parses the installer on Windows, checks formatting and `go.mod`, and cross-compiles every release target.
+
+To publish a release, push a version tag; the release workflow tests, builds the binaries with `scripts/build-release.sh`, attaches them with `checksums.txt`, then runs both installers against the published release:
+
+```bash
+git tag v0.2.0 && git push origin v0.2.0
 ```
 
 For contribution guidelines, see `AGENTS.md` (also referenced by `CLAUDE.md`).

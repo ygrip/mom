@@ -200,7 +200,7 @@ func uninstallClaudeHooks(claudeDir, momBin string) (bool, error) {
 		if len(groups) == 0 {
 			continue
 		}
-		filtered, changed := filterClaudeGroups(groups, momBin, args)
+		filtered, changed := filterGroups(groups, claudeEntryIsMom(momBin, args))
 		if !changed {
 			continue
 		}
@@ -239,7 +239,7 @@ func uninstallClaudeMCP(home, momBin string) (bool, error) {
 		return false, nil
 	}
 	entry, ok := servers["mom"].(map[string]interface{})
-	if !ok || !commandEntryMatches(entry, momBin, []string{"mcp"}) {
+	if !ok || !claudeEntryIsMom(momBin, []string{"mcp"})(entry) {
 		return false, nil
 	}
 
@@ -275,12 +275,11 @@ func uninstallCodexConfig(codexDir, momBin string) (hooksRemoved, mcpRemoved boo
 	if hooksRaw != nil {
 		for _, ev := range codexHookEvents {
 			args := []string{"hook", "codex", ev.sub}
-			wantCommand := codexCommandString(momBin, args)
 			groups := asInterfaceSlice(hooksRaw[ev.event])
 			if len(groups) == 0 {
 				continue
 			}
-			filtered, groupsChanged := filterCodexGroups(groups, wantCommand)
+			filtered, groupsChanged := filterGroups(groups, codexEntryIsMom(momBin, args))
 			if !groupsChanged {
 				continue
 			}
@@ -301,7 +300,7 @@ func uninstallCodexConfig(codexDir, momBin string) (hooksRemoved, mcpRemoved boo
 
 	servers, _ := raw["mcp_servers"].(map[string]interface{})
 	if servers != nil {
-		if entry, ok := servers["mom"].(map[string]interface{}); ok && commandEntryMatches(entry, momBin, []string{"mcp"}) {
+		if entry, ok := servers["mom"].(map[string]interface{}); ok && claudeEntryIsMom(momBin, []string{"mcp"})(entry) {
 			delete(servers, "mom")
 			changed = true
 			mcpRemoved = true
@@ -322,90 +321,4 @@ func uninstallCodexConfig(codexDir, momBin string) (hooksRemoved, mcpRemoved boo
 		return false, false, fmt.Errorf("encode %s: %w", configPath, err)
 	}
 	return hooksRemoved, mcpRemoved, writeFileAtomic(configPath, buf.Bytes())
-}
-
-// filterClaudeGroups returns groups with momBin+args removed from each
-// group's "hooks" array, dropping any group left with no entries at all.
-// changed reports whether anything was actually removed.
-func filterClaudeGroups(groups []interface{}, command string, args []string) (out []interface{}, changed bool) {
-	for _, g := range groups {
-		group, ok := g.(map[string]interface{})
-		if !ok {
-			out = append(out, g)
-			continue
-		}
-		entries, _ := group["hooks"].([]interface{})
-		filtered := filterEntries(entries, command, args)
-		if len(filtered) == len(entries) {
-			out = append(out, g)
-			continue
-		}
-		changed = true
-		if len(filtered) == 0 {
-			continue // drop the whole group: it had nothing but mom's entry
-		}
-		newGroup := map[string]interface{}{}
-		for k, v := range group {
-			newGroup[k] = v
-		}
-		newGroup["hooks"] = filtered
-		out = append(out, newGroup)
-	}
-	return out, changed
-}
-
-// filterCodexGroups is filterClaudeGroups' Codex equivalent: groups is
-// Codex's per-event array of matcher-group tables, and a match is by the
-// single combined "command" string rather than separate command+args
-// fields.
-func filterCodexGroups(groups []interface{}, wantCommand string) (out []interface{}, changed bool) {
-	for _, g := range groups {
-		group, ok := g.(map[string]interface{})
-		if !ok {
-			out = append(out, g)
-			continue
-		}
-		entries := asInterfaceSlice(group["hooks"])
-		filtered := codexFilterEntries(entries, wantCommand)
-		if len(filtered) == len(entries) {
-			out = append(out, g)
-			continue
-		}
-		changed = true
-		if len(filtered) == 0 {
-			continue // drop the whole group: it had nothing but mom's entry
-		}
-		newGroup := map[string]interface{}{}
-		for k, v := range group {
-			newGroup[k] = v
-		}
-		newGroup["hooks"] = filtered
-		out = append(out, newGroup)
-	}
-	return out, changed
-}
-
-func codexFilterEntries(entries []interface{}, wantCommand string) []interface{} {
-	out := make([]interface{}, 0, len(entries))
-	for _, e := range entries {
-		entry, ok := e.(map[string]interface{})
-		if ok && codexEntryMatches(entry, wantCommand) {
-			continue
-		}
-		out = append(out, e)
-	}
-	return out
-}
-
-// filterEntries returns entries with any exact command+args match removed.
-func filterEntries(entries []interface{}, command string, args []string) []interface{} {
-	out := make([]interface{}, 0, len(entries))
-	for _, e := range entries {
-		entry, ok := e.(map[string]interface{})
-		if ok && commandEntryMatches(entry, command, args) {
-			continue
-		}
-		out = append(out, e)
-	}
-	return out
 }

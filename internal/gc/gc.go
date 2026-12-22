@@ -16,6 +16,7 @@ import (
 	"context"
 	"database/sql"
 	"fmt"
+	"log"
 	"os"
 	"strings"
 	"time"
@@ -66,7 +67,8 @@ func Run(ctx context.Context, sqlDB *sql.DB, opts Options, now time.Time) (Resul
 	if opts.RecoveryDir != "" {
 		imported, err := recovery.Import(ctx, sqlDB, opts.RecoveryDir)
 		if err != nil {
-			return result, fmt.Errorf("gc: import recovery backlog: %w", err)
+			// Retention still runs: one bad recovery file must not stop it.
+			log.Printf("gc: import recovery backlog: %v", err)
 		}
 		result.RecoveryFilesImported = imported
 
@@ -101,13 +103,25 @@ func Run(ctx context.Context, sqlDB *sql.DB, opts Options, now time.Time) (Resul
 		return result, fmt.Errorf("gc: expire stale candidates: %w", err)
 	}
 
+	if opts.RecoveryDir != "" {
+		if err := db.RetryBusy(db.BusyRetryBudget, func() error {
+			return pruneImportMarkers(ctx, sqlDB, opts.EventsDays, now)
+		}); err != nil {
+			return result, fmt.Errorf("gc: prune recovery import markers: %w", err)
+		}
+	}
+
+	if err := db.RetryBusy(db.BusyRetryBudget, func() error {
+		return compactIfSparse(ctx, sqlDB)
+	}); err != nil {
+		return result, fmt.Errorf("gc: compact database: %w", err)
+	}
+
 	// A checkpoint reclaims WAL space after the deletes above; it is safe
 	// to run alongside concurrent readers/writers (SQLite blocks only the
 	// checkpoint itself on a held write lock, retried the same way as any
 	// other writer here) and cheap enough to run unconditionally rather
-	// than gating it on "did this sweep delete enough to bother" — a full
-	// VACUUM would rewrite the whole file and is deliberately NOT run
-	// automatically for that cost, matching §31's "when appropriate".
+	// than gating it on "did this sweep delete enough to bother".
 	if err := db.RetryBusy(db.BusyRetryBudget, func() error {
 		_, err := sqlDB.ExecContext(ctx, `PRAGMA wal_checkpoint(PASSIVE)`)
 		return err
@@ -116,6 +130,42 @@ func Run(ctx context.Context, sqlDB *sql.DB, opts Options, now time.Time) (Resul
 	}
 
 	return result, nil
+}
+
+// pruneImportMarkers drops markers for recovery files imported long ago. The
+// preceding Import removed their files, so nothing can be imported twice.
+func pruneImportMarkers(ctx context.Context, sqlDB *sql.DB, days int, now time.Time) error {
+	cutoff := now.AddDate(0, 0, -days).UTC().Format(time.DateTime)
+	_, err := sqlDB.ExecContext(ctx, `DELETE FROM imported_recovery_files WHERE imported_at < ?`, cutoff)
+	return err
+}
+
+// Deleted rows leave free pages that SQLite reuses but never returns to the
+// filesystem. Rewrite the file only once that space is worth the cost.
+const (
+	minReclaimableBytes = 4 << 20
+	minFreePageShare    = 0.25
+)
+
+func compactIfSparse(ctx context.Context, sqlDB *sql.DB) error {
+	var freePages, totalPages, pageSize int64
+	err := sqlDB.QueryRowContext(ctx,
+		`SELECT freelist_count, page_count, page_size
+		 FROM pragma_freelist_count(), pragma_page_count(), pragma_page_size()`,
+	).Scan(&freePages, &totalPages, &pageSize)
+	if err != nil {
+		return fmt.Errorf("read page counts: %w", err)
+	}
+
+	if freePages*pageSize < minReclaimableBytes || float64(freePages) < minFreePageShare*float64(totalPages) {
+		return nil
+	}
+	if _, err := sqlDB.ExecContext(ctx, `VACUUM`); err != nil {
+		return err
+	}
+	// In WAL mode the rebuilt database sits in the WAL until it is truncated.
+	_, err = sqlDB.ExecContext(ctx, `PRAGMA wal_checkpoint(TRUNCATE)`)
+	return err
 }
 
 // countRecoveryFiles counts on-disk recovery files remaining in dir after

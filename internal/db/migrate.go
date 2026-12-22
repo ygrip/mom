@@ -4,7 +4,6 @@ import (
 	"database/sql"
 	"embed"
 	"fmt"
-	"io"
 	"io/fs"
 	"os"
 	"regexp"
@@ -232,40 +231,15 @@ func backupBeforeDestructive(db *sql.DB, dbPath string, m migration) error {
 		return fmt.Errorf("no database file path available to back up before a destructive migration")
 	}
 
-	// Ensure everything in the WAL has been merged into the main database
-	// file before copying it, otherwise the backup could miss committed
-	// data that only exists in the WAL/SHM files at this point.
-	if _, err := db.Exec("PRAGMA wal_checkpoint(TRUNCATE)"); err != nil {
-		return fmt.Errorf("checkpoint WAL before backup: %w", err)
-	}
-
 	backupPath := fmt.Sprintf("%s.backup-%04d-%d", dbPath, m.Version, time.Now().UnixNano())
-	if err := copyFile(dbPath, backupPath); err != nil {
+	// VACUUM INTO writes a consistent snapshot, including data still in the
+	// WAL, even while another process is using the database.
+	if _, err := db.Exec("VACUUM INTO ?", backupPath); err != nil {
 		return fmt.Errorf("back up database to %q: %w", backupPath, err)
+	}
+	if err := os.Chmod(backupPath, 0o600); err != nil {
+		return fmt.Errorf("restrict backup %q: %w", backupPath, err)
 	}
 
 	return nil
-}
-
-// copyFile copies src to dst, creating dst (or truncating it if present)
-// with owner-only permissions, matching the restrictive permissions mom
-// uses for its other data files.
-func copyFile(src, dst string) error {
-	in, err := os.Open(src)
-	if err != nil {
-		return err
-	}
-	defer in.Close()
-
-	out, err := os.OpenFile(dst, os.O_WRONLY|os.O_CREATE|os.O_TRUNC, 0o600)
-	if err != nil {
-		return err
-	}
-	defer out.Close()
-
-	if _, err := io.Copy(out, in); err != nil {
-		return err
-	}
-
-	return out.Close()
 }

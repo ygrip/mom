@@ -1,111 +1,109 @@
 #Requires -Version 5.1
 <#
 .SYNOPSIS
-    install.ps1 — build mom from source and set it up on Windows.
+    install.ps1 - install the mom single binary and set it up on Windows.
 
 .DESCRIPTION
-    The Windows equivalent of install.sh. Mom is written in pure Go
-    (modernc.org/sqlite, a cgo-free SQLite driver), so the only
-    prerequisite is a Go toolchain — no C compiler required.
+    Downloads the released mom.exe for this machine, verifies its SHA-256
+    checksum, installs it, and runs "mom install". No Go toolchain is needed.
 
-    Usage (clone the repository first):
-        git clone git@github.com:ygrip/mom.git
-        cd mom
-        powershell -ExecutionPolicy Bypass -File .\install.ps1
+        irm https://raw.githubusercontent.com/ygrip/mom/main/install.ps1 | iex
 
 .PARAMETER InstallDir
     Where to put mom.exe. Defaults to $env:INSTALL_DIR when set, otherwise
     %LOCALAPPDATA%\Programs\mom.
+
+.PARAMETER Version
+    Release tag to install. Defaults to $env:MOM_VERSION, otherwise latest.
 #>
-[CmdletBinding()]
-param(
-    [string]$InstallDir = $(
-        if ($env:INSTALL_DIR) { $env:INSTALL_DIR }
-        else { Join-Path $env:LOCALAPPDATA 'Programs\mom' }
+# The script block keeps StrictMode and the preference variables out of the
+# caller's session when this is run with "irm ... | iex".
+& {
+    param(
+        [string]$InstallDir = $(
+            if ($env:INSTALL_DIR) { $env:INSTALL_DIR }
+            else { Join-Path $env:LOCALAPPDATA 'Programs\mom' }
+        ),
+        [string]$Version = $(
+            if ($env:MOM_VERSION) { $env:MOM_VERSION }
+            else { 'latest' }
+        )
     )
-)
 
-Set-StrictMode -Version Latest
-$ErrorActionPreference = 'Stop'
+    Set-StrictMode -Version Latest
+    $ErrorActionPreference = 'Stop'
+    $ProgressPreference = 'SilentlyContinue'
 
-$RepoUrl = 'git@github.com:ygrip/mom.git'
+    $Repo = 'ygrip/mom'
 
-function Write-Info { param([string]$Message) Write-Host "==> $Message" }
-function Stop-WithError { param([string]$Message) [Console]::Error.WriteLine("error: $Message"); exit 1 }
+    function Write-Info { param([string]$Message) Write-Host "==> $Message" }
 
-Write-Info 'Checking for a Go toolchain...'
-if (-not (Get-Command go -ErrorAction SilentlyContinue)) {
-    Stop-WithError 'go is not installed. Install Go (https://go.dev/dl/) and re-run this script.'
-}
-go version
+    $arch = 'amd64'
+    if ($env:PROCESSOR_ARCHITECTURE -eq 'ARM64') { $arch = 'arm64' }
+    $asset = "mom_windows_$arch.exe"
 
-# If this script is run standalone rather than from a clone, fetch the
-# source into a temp directory first.
-$WorkDir = (Get-Location).Path
-$CleanupRoot = $null
-if (-not (Test-Path (Join-Path $WorkDir 'go.mod')) -or -not (Test-Path (Join-Path $WorkDir 'cmd\mom'))) {
-    Write-Info "Not inside a mom checkout — cloning $RepoUrl..."
-    if (-not (Get-Command git -ErrorAction SilentlyContinue)) {
-        Stop-WithError 'git is not installed and is required to fetch the source.'
+    $baseUrl = "https://github.com/$Repo/releases/download/$Version"
+    if ($Version -eq 'latest') { $baseUrl = "https://github.com/$Repo/releases/latest/download" }
+
+    [Net.ServicePointManager]::SecurityProtocol = [Net.ServicePointManager]::SecurityProtocol -bor [Net.SecurityProtocolType]::Tls12
+
+    $WorkDir = Join-Path ([System.IO.Path]::GetTempPath()) ([System.IO.Path]::GetRandomFileName())
+    New-Item -ItemType Directory -Path $WorkDir -Force | Out-Null
+    try {
+        Write-Info "Downloading $asset ($Version)..."
+        $downloaded = Join-Path $WorkDir $asset
+        $checksums = Join-Path $WorkDir 'checksums.txt'
+        Invoke-WebRequest -UseBasicParsing -Uri "$baseUrl/$asset" -OutFile $downloaded
+        Invoke-WebRequest -UseBasicParsing -Uri "$baseUrl/checksums.txt" -OutFile $checksums
+
+        $line = Get-Content $checksums | Where-Object { ($_ -split '\s+')[1] -eq $asset }
+        if (-not $line) { throw "no checksum published for $asset" }
+        $expected = ($line -split '\s+')[0]
+        if ((Get-FileHash -Algorithm SHA256 $downloaded).Hash -ne $expected) { throw "checksum mismatch for $asset" }
+
+        # Windows refuses to overwrite a running executable, and a daemon started
+        # by an earlier install is exactly that. Stop it before copying; the
+        # "mom install" step below starts a fresh one from the new binary.
+        $Target = Join-Path $InstallDir 'mom.exe'
+        $running = @(Get-Process -Name 'mom' -ErrorAction SilentlyContinue | Where-Object { $_.Path -eq $Target })
+        if ($running.Count -gt 0) {
+            Write-Info "Stopping $($running.Count) running mom process(es) so the binary can be replaced..."
+            $running | Stop-Process -Force
+            Start-Sleep -Milliseconds 500
+        }
+
+        Write-Info "Installing to $Target..."
+        New-Item -ItemType Directory -Path $InstallDir -Force | Out-Null
+        Move-Item -Path $downloaded -Destination $Target -Force
+    } finally {
+        Remove-Item -Recurse -Force $WorkDir -ErrorAction SilentlyContinue
     }
-    $CleanupRoot = Join-Path ([System.IO.Path]::GetTempPath()) ([System.IO.Path]::GetRandomFileName())
-    New-Item -ItemType Directory -Path $CleanupRoot -Force | Out-Null
-    git clone --depth 1 $RepoUrl (Join-Path $CleanupRoot 'mom')
-    if ($LASTEXITCODE -ne 0) { Stop-WithError 'git clone failed.' }
-    $WorkDir = Join-Path $CleanupRoot 'mom'
-}
 
-Write-Info 'Building mom (pure Go, no C compiler required)...'
-Push-Location $WorkDir
-try {
-    $env:CGO_ENABLED = '0'
-    go build -o mom.exe .\cmd\mom
-    if ($LASTEXITCODE -ne 0) { Stop-WithError 'go build failed.' }
-} finally {
-    Pop-Location
-}
+    # Other mom.exe files on PATH would run an older version from some shells.
+    # Report them; deleting files this script did not install is the user's call.
+    @(Get-Command -Name 'mom' -CommandType Application -All -ErrorAction SilentlyContinue) |
+        Where-Object { $_.Source -ne $Target } |
+        ForEach-Object { Write-Warning "another mom is on PATH: $($_.Source) (remove it to avoid running the wrong one)" }
 
-# Windows refuses to overwrite a running executable, and a daemon started
-# by an earlier install is exactly that. Stop it before copying; the
-# "mom install" step below starts a fresh one from the new binary. This
-# also avoids the stale-daemon trap where the binary is upgraded but the
-# process still serving requests is the old one.
-$Target = Join-Path $InstallDir 'mom.exe'
-$running = @(Get-Process -Name 'mom' -ErrorAction SilentlyContinue | Where-Object { $_.Path -eq $Target })
-if ($running.Count -gt 0) {
-    Write-Info "Stopping $($running.Count) running mom process(es) so the binary can be replaced..."
-    $running | Stop-Process -Force
-    Start-Sleep -Milliseconds 500
-}
+    # Report rather than edit PATH: a persisted PATH change is a per-user
+    # environment write that outlives this script, and install.sh does not
+    # make it either.
+    $onPath = ($env:Path -split ';') -contains $InstallDir
+    if (-not $onPath) {
+        Write-Host ''
+        Write-Host "Note: $InstallDir is not on your PATH."
+        Write-Host 'Add it for this session with:'
+        Write-Host "    `$env:Path = `"$InstallDir;`$env:Path`""
+        Write-Host 'Or persistently with:'
+        Write-Host "    [Environment]::SetEnvironmentVariable('Path', `"$InstallDir;`" + [Environment]::GetEnvironmentVariable('Path','User'), 'User')"
+        Write-Host ''
+    }
 
-Write-Info "Installing to $InstallDir..."
-New-Item -ItemType Directory -Path $InstallDir -Force | Out-Null
-try {
-    Move-Item -Path (Join-Path $WorkDir 'mom.exe') -Destination $Target -Force
-} catch {
-    Stop-WithError "could not write $Target ($($_.Exception.Message)). If mom is still running, close it and re-run."
-}
+    if ($env:MOM_SKIP_SETUP -ne '1') {
+        Write-Info 'Running mom install (hooks, MCP, daemon)...'
+        & $Target install
+        if ($LASTEXITCODE -ne 0) { throw 'mom install failed.' }
+    }
 
-if ($CleanupRoot) {
-    Remove-Item -Recurse -Force $CleanupRoot -ErrorAction SilentlyContinue
-}
-
-# Report rather than edit PATH: a persisted PATH change is a per-user
-# environment write that outlives this script, and install.sh does not
-# make it either.
-$onPath = ($env:Path -split ';') -contains $InstallDir
-if (-not $onPath) {
-    Write-Host ''
-    Write-Host "Note: $InstallDir is not on your PATH."
-    Write-Host 'Add it for this session with:'
-    Write-Host "    `$env:Path = `"$InstallDir;`$env:Path`""
-    Write-Host 'Or persistently with:'
-    Write-Host "    [Environment]::SetEnvironmentVariable('Path', `"$InstallDir;`" + [Environment]::GetEnvironmentVariable('Path','User'), 'User')"
-    Write-Host ''
-}
-
-Write-Info 'Running mom install (wires Claude Code / Codex hooks, MCP, and starts the daemon)...'
-& $Target install
-if ($LASTEXITCODE -ne 0) { Stop-WithError 'mom install failed.' }
-
-Write-Info 'Done. Try: mom doctor'
+    Write-Info 'Done. Try: mom doctor'
+} @args

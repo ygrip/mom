@@ -18,8 +18,8 @@
 // The stdout side is confirmed against Codex's published hook docs
 // (developers.openai.com/codex/hooks): SessionStart accepts plain text or
 // the hookSpecificOutput.additionalContext JSON envelope (support.go's
-// writeAdditionalContext). This hook has nothing to say on any path, so it
-// always writes that envelope with an empty additionalContext — never
+// writeAdditionalContext). This hook always writes that envelope — carrying
+// the daemon's session-open block when there is one, empty otherwise — never
 // plain text, and never zero bytes.
 package codex
 
@@ -42,10 +42,11 @@ type sessionStartInput struct {
 // RunSessionStart implements the "mom hook codex session-start" command
 // body. It always returns nil: a SessionStart hook must never block or
 // fail Codex's startup regardless of mom's own health. Every path writes
-// the JSON envelope with an empty additionalContext — see this file's
-// package doc comment for why that beats writing nothing.
+// the JSON envelope — see this file's package doc comment for why that
+// beats writing nothing.
 func RunSessionStart(stdin io.Reader, stdout, stderr io.Writer) error {
-	defer writeAdditionalContext(stdout, "SessionStart", "")
+	sessionBlock := ""
+	defer func() { writeAdditionalContext(stdout, "SessionStart", sessionBlock) }()
 
 	var in sessionStartInput
 	// A malformed or empty stdin payload decodes to the zero value here
@@ -85,8 +86,13 @@ func RunSessionStart(stdin io.Reader, stdout, stderr io.Writer) error {
 	// TryContext's ok=false is a connectivity failure only — see
 	// internal/hooks/claude/sessionstart.go's identical comment for the
 	// full reasoning, which applies here unchanged.
-	if _, ok := daemon.TryContext(context.Background(), paths.SocketPath, req, hookTimeout); !ok {
+	resp, ok := daemon.TryContext(context.Background(), paths.SocketPath, req, hookTimeout)
+	if !ok {
 		writeRecoveryEvent(paths.RecoveryDir, "session_start", in.SessionID, in.CWD, nil)
+		return nil
+	}
+	if resp.Error == nil {
+		sessionBlock = resp.Context
 	}
 
 	return nil

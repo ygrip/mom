@@ -230,8 +230,7 @@ func writeAdditionalContext(stdout io.Writer, event, text string) {
 //
 // This uses the read-only "session_block" action rather than
 // "session_start". They return the same block, but session_start also
-// INSERTs a sessions row, and SessionStore.StartSession is a plain INSERT
-// — calling it twice for one session violates the primary key and fails.
+// writes the sessions row, restarting the session.
 // A caller that already has a session and just wants the block again
 // (PreCompact) needs the half without the write.
 func sessionOpenBlock(paths config.Paths, session, cwd string) string {

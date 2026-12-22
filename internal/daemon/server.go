@@ -163,20 +163,25 @@ func handleConn(ctx context.Context, conn net.Conn, db *sql.DB, cfg *config.Conf
 		return
 	}
 
-	writeResponse(conn, Dispatch(ctx, db, cfg, req))
+	if err := writeResponse(conn, Dispatch(ctx, db, cfg, req)); err != nil {
+		// The client gave up waiting and never saw the context, so it must
+		// not be treated as already delivered.
+		injections.forget(sessionKey{db, req.Session})
+	}
 }
 
 // writeResponse encodes resp as JSON and writes it to conn. A Response
 // contains no channels, functions, or cyclic structures, so json.Marshal
 // on it should never actually fail; the fallback below is defensive rather
 // than expected to trigger.
-func writeResponse(conn net.Conn, resp Response) {
+func writeResponse(conn net.Conn, resp Response) error {
 	data, err := json.Marshal(resp)
 	if err != nil {
 		data, _ = json.Marshal(NewErrorResponse(ErrCodeInternal, "failed to encode response"))
 	}
 	data = append(data, '\n')
-	_, _ = conn.Write(data)
+	_, err = conn.Write(data)
+	return err
 }
 
 // AcquirePIDFile claims pidPath for the current process, per §19's

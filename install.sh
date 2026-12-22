@@ -1,60 +1,136 @@
 #!/bin/sh
-# install.sh — build mom from source and set it up.
+# install.sh — install the mom single binary and set it up.
 #
-# Mom is written in pure Go (modernc.org/sqlite, a cgo-free SQLite driver),
-# so the only prerequisite is a Go toolchain — no gcc/cgo required.
+#   curl -fsSL https://raw.githubusercontent.com/ygrip/mom/main/install.sh | sh
 #
-# Usage (clone the repository first):
-#   git clone git@github.com:ygrip/mom.git && cd mom && ./install.sh
+# Downloads the released binary for this platform, verifies its SHA-256
+# checksum, installs it, and runs "mom install". No Go toolchain is needed.
 #
-# Override the install location with INSTALL_DIR (default: ~/.local/bin).
+# Environment:
+#   MOM_VERSION     release tag to install (default: latest)
+#   INSTALL_DIR     install location (default: ~/.local/bin)
+#   MOM_SKIP_SETUP  set to 1 to install the binary without running "mom install"
 
 set -eu
 
-REPO_URL="git@github.com:ygrip/mom.git"
+REPO="ygrip/mom"
+MOM_VERSION="${MOM_VERSION:-latest}"
 INSTALL_DIR="${INSTALL_DIR:-$HOME/.local/bin}"
+MOM_SKIP_SETUP="${MOM_SKIP_SETUP:-0}"
 
 info() { printf '==> %s\n' "$1"; }
-die() { printf 'error: %s\n' "$1" >&2; exit 1; }
+die() {
+	printf 'error: %s\n' "$1" >&2
+	exit 1
+}
 
-info "Checking for a Go toolchain..."
-command -v go >/dev/null 2>&1 || die "go is not installed. Install Go (https://go.dev/dl/) and re-run this script."
-go version
+detect_os() {
+	case "$(uname -s)" in
+	Darwin) echo darwin ;;
+	Linux) echo linux ;;
+	*) die "unsupported operating system $(uname -s); on Windows use install.ps1" ;;
+	esac
+}
 
-# If this script is run standalone (e.g. via curl | sh) rather than from a
-# clone, fetch the source into a temp directory first.
-WORKDIR="$(pwd)"
-CLEANUP_WORKDIR=0
-if [ ! -f "$WORKDIR/go.mod" ] || [ ! -d "$WORKDIR/cmd/mom" ]; then
-	info "Not inside a mom checkout — cloning $REPO_URL..."
-	command -v git >/dev/null 2>&1 || die "git is not installed and is required to fetch the source."
-	WORKDIR="$(mktemp -d)"
-	CLEANUP_WORKDIR=1
-	git clone --depth 1 "$REPO_URL" "$WORKDIR/mom"
-	WORKDIR="$WORKDIR/mom"
-fi
+detect_arch() {
+	case "$(uname -m)" in
+	x86_64 | amd64) echo amd64 ;;
+	arm64 | aarch64) echo arm64 ;;
+	*) die "unsupported architecture $(uname -m)" ;;
+	esac
+}
 
-info "Building mom (pure Go, no cgo required)..."
-( cd "$WORKDIR" && CGO_ENABLED=0 go build -o mom ./cmd/mom )
+release_url() {
+	if [ "$MOM_VERSION" = "latest" ]; then
+		echo "https://github.com/$REPO/releases/latest/download"
+	else
+		echo "https://github.com/$REPO/releases/download/$MOM_VERSION"
+	fi
+}
 
-info "Installing to $INSTALL_DIR..."
-mkdir -p "$INSTALL_DIR"
-mv "$WORKDIR/mom" "$INSTALL_DIR/mom"
-chmod +x "$INSTALL_DIR/mom"
+download() {
+	if command -v curl >/dev/null 2>&1; then
+		curl -fsSL -o "$2" "$1" || die "download failed: $1"
+	elif command -v wget >/dev/null 2>&1; then
+		wget -q -O "$2" "$1" || die "download failed: $1"
+	else
+		die "curl or wget is required"
+	fi
+}
 
-if [ "$CLEANUP_WORKDIR" -eq 1 ]; then
-	rm -rf "$(dirname "$WORKDIR")"
-fi
+sha256_of() {
+	if command -v sha256sum >/dev/null 2>&1; then
+		sha256sum "$1" | cut -d ' ' -f 1
+	elif command -v shasum >/dev/null 2>&1; then
+		shasum -a 256 "$1" | cut -d ' ' -f 1
+	else
+		die "sha256sum or shasum is required to verify the download"
+	fi
+}
 
-case ":$PATH:" in
-*":$INSTALL_DIR:"*) ;;
-*)
-	printf '\nNote: %s is not on your PATH.\n' "$INSTALL_DIR"
-	printf 'Add it, e.g.: export PATH="%s:$PATH"\n\n' "$INSTALL_DIR"
-	;;
-esac
+verify_checksum() {
+	binary="$1"
+	asset="$2"
+	checksums="$3"
+	expected="$(awk -v name="$asset" '$2 == name { print $1 }' "$checksums")"
+	[ -n "$expected" ] || die "no checksum published for $asset"
+	[ "$(sha256_of "$binary")" = "$expected" ] || die "checksum mismatch for $asset"
+}
 
-info "Running mom install (wires Claude Code / Codex hooks, MCP, and starts the daemon)..."
-"$INSTALL_DIR/mom" install
+# Other mom binaries on PATH would run an older version from some shells.
+# Report them; deleting files this script did not install is the user's call.
+report_duplicates() {
+	old_ifs="$IFS"
+	IFS=':'
+	for dir in $PATH; do
+		if [ -n "$dir" ] && [ -x "$dir/mom" ] && [ ! "$dir/mom" -ef "$INSTALL_DIR/mom" ]; then
+			printf 'warning: another mom is on PATH: %s (remove it to avoid running the wrong one)\n' "$dir/mom"
+		fi
+	done
+	IFS="$old_ifs"
+}
 
-info "Done. Try: mom doctor"
+report_path() {
+	case ":$PATH:" in
+	*":$INSTALL_DIR:"*) ;;
+	*)
+		printf '\nNote: %s is not on your PATH.\n' "$INSTALL_DIR"
+		printf 'Add it, e.g.: export PATH="%s:$PATH"\n\n' "$INSTALL_DIR"
+		;;
+	esac
+}
+
+main() {
+	# Assigned separately so that an unsupported platform stops the script.
+	os="$(detect_os)"
+	arch="$(detect_arch)"
+	asset="mom_${os}_${arch}"
+	base_url="$(release_url)"
+	workdir="$(mktemp -d)"
+	trap 'rm -rf "$workdir"' EXIT
+
+	info "Downloading $asset ($MOM_VERSION)..."
+	download "$base_url/$asset" "$workdir/$asset"
+	download "$base_url/checksums.txt" "$workdir/checksums.txt"
+	verify_checksum "$workdir/$asset" "$asset" "$workdir/checksums.txt"
+
+	info "Installing to $INSTALL_DIR/mom..."
+	mkdir -p "$INSTALL_DIR"
+	# Copy next to the target, then rename: replacing a running binary in
+	# place fails or crashes it, while a rename is atomic.
+	cp "$workdir/$asset" "$INSTALL_DIR/.mom.new"
+	chmod 755 "$INSTALL_DIR/.mom.new"
+	mv -f "$INSTALL_DIR/.mom.new" "$INSTALL_DIR/mom"
+
+	report_duplicates
+	report_path
+
+	if [ "$MOM_SKIP_SETUP" != "1" ]; then
+		info "Running mom install (hooks, MCP, daemon)..."
+		"$INSTALL_DIR/mom" install
+	fi
+
+	info "Done: $("$INSTALL_DIR/mom" version). Try: mom doctor"
+}
+
+main

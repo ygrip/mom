@@ -234,6 +234,7 @@ func installClaudeHooks(claudeDir, momBin string) error {
 	for _, ev := range claudeHookEvents {
 		args := []string{"hook", "claude", ev.sub}
 		groups, _ := hooksRaw[ev.event].([]interface{})
+		groups, _ = filterGroups(groups, claudeEntryIsStaleMom(momBin, args))
 		if !claudeGroupsHaveCommand(groups, momBin, args) {
 			groups = append(groups, map[string]interface{}{
 				"hooks": []interface{}{
@@ -297,6 +298,7 @@ func installCodexConfig(codexDir, momBin string) error {
 		args := []string{"hook", "codex", ev.sub}
 		wantCommand := codexCommandString(momBin, args)
 		groups := asInterfaceSlice(hooksRaw[ev.event])
+		groups, _ = filterGroups(groups, codexEntryIsStaleMom(momBin, args))
 		if !codexGroupsHaveCommand(groups, wantCommand) {
 			groups = append(groups, map[string]interface{}{
 				"hooks": []interface{}{

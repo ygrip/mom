@@ -78,33 +78,30 @@ func NewCommand() *cobra.Command {
 			// that arrives before its own recovery file is imported is
 			// journaled normally either way. A failure is logged rather
 			// than fatal, as before.
+			//
+			// Retention runs right after the import and then on its own
+			// interval. Waiting a whole interval first would mean a daemon
+			// restarted daily never expired anything.
+			gcOptions := gc.Options{
+				EventsDays:          cfg.Retention.EventsDays,
+				FailedEventsDays:    cfg.Retention.FailedEventsDays,
+				CandidateExpiryDays: cfg.Retention.CandidateExpiryDays,
+				RecoveryDir:         paths.RecoveryDir,
+			}
 			go func() {
 				if n, err := recovery.Import(ctx, sqlDB, paths.RecoveryDir); err != nil {
 					fmt.Fprintf(cmd.OutOrStdout(), "daemon: recovery import failed: %v\n", err)
 				} else if n > 0 {
 					fmt.Fprintf(cmd.OutOrStdout(), "daemon: imported %d recovery file(s)\n", n)
 				}
-			}()
-
-			// Run gc.Run on its own schedule so retention (expired
-			// events/candidates) doesn't depend on someone remembering to
-			// run `mom gc` by hand. RecoveryDir is left unset here: the
-			// recovery-import goroutine above already handles that once at
-			// startup, and re-running it every gc tick would just repeat
-			// that work. This goroutine shares ctx with the rest of the
-			// daemon, so it stops on the same shutdown signal with no
-			// extra wiring.
-			if cfg.Daemon.GCIntervalHours > 0 {
+				if cfg.Daemon.GCIntervalHours <= 0 {
+					return
+				}
+				runGC(ctx, sqlDB, gcOptions, time.Now(), cmd.OutOrStdout())
 				ticker := time.NewTicker(time.Duration(cfg.Daemon.GCIntervalHours) * time.Hour)
-				go func() {
-					defer ticker.Stop()
-					runPeriodicGC(ctx, sqlDB, gc.Options{
-						EventsDays:          cfg.Retention.EventsDays,
-						FailedEventsDays:    cfg.Retention.FailedEventsDays,
-						CandidateExpiryDays: cfg.Retention.CandidateExpiryDays,
-					}, ticker.C, cmd.OutOrStdout())
-				}()
-			}
+				defer ticker.Stop()
+				runPeriodicGC(ctx, sqlDB, gcOptions, ticker.C, cmd.OutOrStdout())
+			}()
 
 			sigCh := make(chan os.Signal, 1)
 			signal.Notify(sigCh, syscall.SIGINT, syscall.SIGTERM)

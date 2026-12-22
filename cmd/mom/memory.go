@@ -235,20 +235,20 @@ func newSupersedeCmd() *cobra.Command {
 			}
 			defer sqlDB.Close()
 
-			fallbackProject := ""
-			if f.project == "" {
-				fallbackProject, err = currentProjectKey(ctx, sqlDB, f.dir)
-				if err != nil {
-					return err
-				}
-			}
-
-			m, err := buildMemory(&f, fallbackProject, organizationOf(fallbackProject))
+			// No directory fallback here: the replacement keeps the old
+			// memory's scope wherever the command is run from.
+			m, err := buildMemory(&f, "", "")
 			if err != nil {
 				return err
 			}
 
 			store := memory.NewStore(sqlDB)
+			old, err := store.Get(ctx, oldID)
+			if err != nil {
+				return fmt.Errorf("supersede %q: %w", oldID, err)
+			}
+			m.InheritScope(old)
+
 			newMemory, err := store.Supersede(ctx, oldID, m)
 			if err != nil {
 				return fmt.Errorf("supersede %q: %w", oldID, err)

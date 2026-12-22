@@ -207,15 +207,15 @@ func TestCanonicalProjectKeys_ResolvesHostlessKeysOnlyWhenUnambiguous(t *testing
 
 	// Host-less keys.
 	seedMemoryRow(t, sqlDB, "H1", "sample-org/project-beta", sql.NullString{}) // owner/repo, one match
-	seedMemoryRow(t, sqlDB, "H2", "jendral", sql.NullString{})                    // bare, one match
-	seedMemoryRow(t, sqlDB, "H3", "punakawan", sql.NullString{})                  // bare, two owners: ambiguous
-	seedMemoryRow(t, sqlDB, "H4", "ygrip/punakawan", sql.NullString{})            // owner/repo disambiguates
-	seedMemoryRow(t, sqlDB, "H5", "team/widgets", sql.NullString{})               // matches a non-github host
-	seedMemoryRow(t, sqlDB, "H6", "acme/never-seen", sql.NullString{})            // no match: github.com, nothing contradicts it
-	seedMemoryRow(t, sqlDB, "H7", "ygrip/raksara", sql.NullString{})              // resolved through a folded alias
-	seedMemoryRow(t, sqlDB, "H8", "test-cases", sql.NullString{})                 // bare, no match: no owner to invent
-	seedMemoryRow(t, sqlDB, "H9", "acme/twice", sql.NullString{})                 // two hosts know it: ambiguous
-	seedMemoryRow(t, sqlDB, "HA", "group/sub/never-seen", sql.NullString{})       // longer host-less path: not guessed
+	seedMemoryRow(t, sqlDB, "H2", "jendral", sql.NullString{})                 // bare, one match
+	seedMemoryRow(t, sqlDB, "H3", "punakawan", sql.NullString{})               // bare, two owners: ambiguous
+	seedMemoryRow(t, sqlDB, "H4", "ygrip/punakawan", sql.NullString{})         // owner/repo disambiguates
+	seedMemoryRow(t, sqlDB, "H5", "team/widgets", sql.NullString{})            // matches a non-github host
+	seedMemoryRow(t, sqlDB, "H6", "acme/never-seen", sql.NullString{})         // no match: github.com, nothing contradicts it
+	seedMemoryRow(t, sqlDB, "H7", "ygrip/raksara", sql.NullString{})           // resolved through a folded alias
+	seedMemoryRow(t, sqlDB, "H8", "test-cases", sql.NullString{})              // bare, no match: no owner to invent
+	seedMemoryRow(t, sqlDB, "H9", "acme/twice", sql.NullString{})              // two hosts know it: ambiguous
+	seedMemoryRow(t, sqlDB, "HA", "group/sub/never-seen", sql.NullString{})    // longer host-less path: not guessed
 
 	applyCanonicalProjectKeys(t, sqlDB)
 
